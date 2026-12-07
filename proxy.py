@@ -5308,6 +5308,7 @@ def fetch_copilot_model_capabilities() -> dict[str, dict]:
 
         max_context_window = limits.get("max_context_window_tokens")
         max_prompt_tokens = limits.get("max_prompt_tokens")
+        max_output_tokens = limits.get("max_output_tokens")
         reasoning_efforts = supports.get("reasoning_effort") if isinstance(supports.get("reasoning_effort"), list) else None
         vision_flag = bool(supports.get("vision"))
         parallel = supports.get("parallel_tool_calls")
@@ -5337,6 +5338,8 @@ def fetch_copilot_model_capabilities() -> dict[str, dict]:
             enriched["max_context_window"] = max_context_window
         elif isinstance(max_prompt_tokens, int) and max_prompt_tokens > 0:
             enriched["max_context_window"] = max_prompt_tokens
+        if type(max_output_tokens) is int and max_output_tokens > 0:
+            enriched["max_output_tokens"] = max_output_tokens
         if reasoning_efforts is not None:
             enriched["reasoning_efforts"] = reasoning_efforts
         if isinstance(parallel, bool):
@@ -7015,7 +7018,8 @@ async def chat_completions(request: Request):
 @app.get("/v1/models")
 async def models():
     if copilot_sdk_upstream.enabled():
-        return await copilot_sdk_upstream.models_response()
+        capabilities = await asyncio.to_thread(fetch_copilot_model_capabilities)
+        return await copilot_sdk_upstream.models_response(model_capabilities=capabilities)
     return await _proxy_models_request()
 
 

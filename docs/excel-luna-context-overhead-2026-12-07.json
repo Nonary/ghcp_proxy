@@ -1,0 +1,260 @@
+{
+  "date": "2026-12-07",
+  "endpoint": "https://bps.openai.com/basispoints/api/responses",
+  "profile": "default, external client; no Office identity headers or tools-version pin",
+  "tokenizer": "o200k_base",
+  "requests": [
+    {
+      "case": "direct_minimal",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 10,
+      "request_json_tokens_o200k": 142,
+      "input_items": 1,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 17579,
+        "input_tokens_details": {
+          "cache_write_tokens": 17576,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 17576
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 17584
+      },
+      "reported_minus_visible": 17569,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 1.98
+    },
+    {
+      "case": "direct_plus_1024",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 1034,
+      "request_json_tokens_o200k": 1162,
+      "input_items": 1,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 18603,
+        "input_tokens_details": {
+          "cache_write_tokens": 18600,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18600
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18608
+      },
+      "reported_minus_visible": 17569,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 1.85
+    },
+    {
+      "case": "direct_minimal_repeat",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 10,
+      "request_json_tokens_o200k": 135,
+      "input_items": 1,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 17579,
+        "input_tokens_details": {
+          "cache_write_tokens": 17576,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 17576
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 17584
+      },
+      "reported_minus_visible": 17569,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 2.24
+    },
+    {
+      "case": "freehand_prompt_no_tools",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 300,
+      "request_json_tokens_o200k": 466,
+      "input_items": 3,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 17877,
+        "input_tokens_details": {
+          "cache_write_tokens": 17874,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 17874
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 17882
+      },
+      "reported_minus_visible": 17577,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 3.25
+    },
+    {
+      "case": "freehand_prompt_and_bash",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 1184,
+      "request_json_tokens_o200k": 1466,
+      "input_items": 6,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 18791,
+        "input_tokens_details": {
+          "cache_write_tokens": 18788,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18788
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18796
+      },
+      "reported_minus_visible": 17607,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 2.75
+    },
+    {
+      "case": "direct_plus_4096",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 4106,
+      "request_json_tokens_o200k": 4234,
+      "input_items": 1,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 21675,
+        "input_tokens_details": {
+          "cache_write_tokens": 21672,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 21672
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 21680
+      },
+      "reported_minus_visible": 17569,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 4.26
+    },
+    {
+      "case": "direct_natural_language",
+      "model_requested": "gpt-6-luna",
+      "model_returned": "gpt-6-luna",
+      "visible_text_tokens_o200k": 1211,
+      "request_json_tokens_o200k": 1339,
+      "input_items": 1,
+      "http_status": 200,
+      "status": "completed",
+      "usage": {
+        "input_tokens": 18780,
+        "input_tokens_details": {
+          "cache_write_tokens": 18777,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18777
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18785
+      },
+      "reported_minus_visible": 17569,
+      "created_instructions_tokens_o200k": 9566,
+      "created_instructions_sha256": "f080239a8d915f9c5615eb6725992d62605edddf9653e3e2173aaa3e59ad2e88",
+      "created_tool_count": 21,
+      "created_tool_schema_json_tokens_o200k": 5086,
+      "created_tools_sha256": "2fa3c5271eaf40eb9f7c1009a1c6c58112a505da42b69e4bb543ca6e5ab0fb5e",
+      "output_types": [
+        "message"
+      ],
+      "elapsed_seconds": 3.83
+    }
+  ]
+}

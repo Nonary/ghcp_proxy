@@ -1,0 +1,107 @@
+{
+  "date": "2026-12-07",
+  "model": "gpt-6-luna",
+  "scope": "single function client tool, lean external Excel profile",
+  "local_o200k": {
+    "before_protocol": 740,
+    "before_reminder": 80,
+    "after_protocol": 507,
+    "after_reminder": 0
+  },
+  "upstream_input_saved": 317,
+  "live_probes": [
+    {
+      "case": "before_minimal",
+      "model": "gpt-6-luna",
+      "usage": {
+        "input_tokens": 18791,
+        "input_tokens_details": {
+          "cache_write_tokens": 18788,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18788
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18796
+      },
+      "output_types": [
+        "message"
+      ]
+    },
+    {
+      "case": "after_minimal",
+      "model": "gpt-6-luna",
+      "usage": {
+        "input_tokens": 18474,
+        "input_tokens_details": {
+          "cache_write_tokens": 18471,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18471
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18479
+      },
+      "output_types": [
+        "message"
+      ]
+    },
+    {
+      "case": "after_tool_request",
+      "model": "gpt-6-luna",
+      "usage": {
+        "input_tokens": 18490,
+        "input_tokens_details": {
+          "cache_write_tokens": 18487,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18487
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 59,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18549
+      },
+      "output_types": [
+        "function_call"
+      ]
+    },
+    {
+      "case": "after_simulated_tool_continuation",
+      "model": "gpt-6-luna",
+      "usage": {
+        "input_tokens": 18567,
+        "input_tokens_details": {
+          "cache_write_tokens": 18564,
+          "cache_write_tokens_details": {
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 18564
+          },
+          "cached_tokens": 0
+        },
+        "output_tokens": 9,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 18576
+      },
+      "output_types": [
+        "message"
+      ]
+    }
+  ],
+  "tool_continuation_used_simulated_stdout": true
+}

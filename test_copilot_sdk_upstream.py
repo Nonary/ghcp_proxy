@@ -3216,6 +3216,115 @@ class CopilotSdkRequestContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.client.resume_session.assert_not_awaited()
         self.assertEqual(self.actions, [("result", "pending-1", "Inspection done")])
 
+    async def test_context_edit_during_tool_call_replaces_the_sdk_session(self):
+        self.body["input"].append({"role": "assistant", "content": "Obsolete investigation " * 1000})
+        original = await self.begin()
+        body = self.continuation(messages=[{"role": "user", "content": "Verify the summary"}])
+        body["input"][:2] = [{"role": "user", "content": "Summary: implement the fix"}]
+        fresh = self.new_session()
+        fresh.session_id = "sdk-compacted"
+        self.client.create_session.return_value = fresh
+        self.client.create_session.side_effect = None
+        diagnostics = {}
+        session, dispatch = await sdk._open_session(
+            body, sdk.build_tool_registration(body), diagnostics=diagnostics,
+        )
+        await dispatch()
+        self.assertIs(session, fresh)
+        self.assertTrue(original.disconnected)
+        self.client.resume_session.assert_not_awaited()
+        original.rpc.tools.handle_pending_tool_call.assert_not_awaited()
+        self.assertEqual(self.actions, [("send", sdk.input_to_prompt(body["input"]), {})])
+        self.assertNotIn("Obsolete investigation", self.actions[0][1])
+        self.assertIn("Tool result: Inspection done", self.actions[0][1])
+        self.assertIn("Verify the summary", self.actions[0][1])
+        self.assertEqual(diagnostics["operation"], "create_after_context_edit")
+        sdk._commit_alias_watermark(session.session_id, success=True)
+        self.assertEqual(sdk._session_for_alias("review-thread")[0], "sdk-compacted")
+
+    async def test_context_edit_after_restart_does_not_resume_obsolete_history(self):
+        await self.begin()
+        await sdk._evict_all_live_sessions()
+        body = self.continuation()
+        body["input"][0] = {"role": "user", "content": "A shorter task summary"}
+        _, dispatch = await self.open(body)
+        await dispatch()
+        self.client.resume_session.assert_not_awaited()
+        self.assertEqual(self.client.create_session.await_count, 2)
+        self.assertEqual(self.actions, [("send", sdk.input_to_prompt(body["input"]), {})])
+
+    async def test_context_edit_without_alias_uses_the_live_watermark(self):
+        self.body.pop("session_id")
+        await self.begin()
+        body = self.continuation()
+        body["input"][0] = {"role": "user", "content": "Edited task"}
+        _, dispatch = await self.open(body)
+        await dispatch()
+        self.assertEqual(self.client.create_session.await_count, 2)
+        self.assertEqual(self.actions, [("send", sdk.input_to_prompt(body["input"]), {})])
+
+    async def test_context_edit_without_alias_survives_a_restart(self):
+        self.body.pop("session_id")
+        await self.begin()
+        await sdk._evict_all_live_sessions()
+        body = self.continuation()
+        body["input"][0] = {"role": "user", "content": "Edited task"}
+        _, dispatch = await self.open(body)
+        await dispatch()
+        self.client.resume_session.assert_not_awaited()
+        self.assertEqual(self.client.create_session.await_count, 2)
+        self.assertEqual(self.actions, [("send", sdk.input_to_prompt(body["input"]), {})])
+
+    async def test_unchanged_context_without_alias_resumes_after_restart(self):
+        self.body.pop("session_id")
+        await self.begin()
+        await sdk._evict_all_live_sessions()
+        _, dispatch = await self.open(self.continuation())
+        await dispatch()
+        self.client.resume_session.assert_awaited_once()
+        self.client.create_session.assert_awaited_once()
+        self.assertEqual(self.actions, [("result", "pending-1", "Inspection done")])
+
+    async def test_context_deletion_keeps_the_task_but_drops_obsolete_history(self):
+        self.body["input"].append({"role": "assistant", "content": "Obsolete investigation"})
+        await self.begin()
+        body = self.continuation()
+        del body["input"][1]
+        _, dispatch = await self.open(body)
+        await dispatch()
+        self.assertEqual(self.client.create_session.await_count, 2)
+        self.assertIn("Original task", self.actions[0][1])
+        self.assertNotIn("Obsolete investigation", self.actions[0][1])
+
+    async def test_context_edit_preserves_pending_result_images(self):
+        await self.begin()
+        body = self.continuation()
+        body["input"][0] = {"role": "user", "content": "Edited task"}
+        body["input"][-1]["output"] = [
+            {"type": "input_text", "text": "Screenshot"},
+            {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="},
+        ]
+        _, dispatch = await self.open(body)
+        await dispatch()
+        self.assertEqual(self.client.create_session.await_count, 2)
+        self.assertEqual(self.actions[0][2]["attachments"], [{
+            "type": "blob", "data": "aW1hZ2U=", "mimeType": "image/png", "displayName": "tool-result-2.png",
+        }])
+
+    async def test_result_only_delta_does_not_replace_the_full_history_watermark(self):
+        original = await self.begin()
+        body = self.continuation(messages=[{"role": "user", "content": "Continue"}], after_result=True)
+        body["input"] = body["input"][2:]
+        session, dispatch = await self.open(body)
+        await dispatch()
+        self.assertIs(session, original)
+        self.assertEqual(self.actions, [
+            ("send", "User: Continue", {"mode": "immediate"}),
+            ("result", "pending-1", "Inspection done"),
+        ])
+        self.assertEqual(sdk._live_sessions[session.session_id].input_fingerprints,
+                         sdk._segment_fingerprints(sdk._render_input_segments(self.body["input"])))
+
     async def test_final_answer_then_new_user_turn_keeps_reasoning_session_live(self):
         # The trace's failure boundary: tool result -> final answer -> new user.
         original = await self.begin()
@@ -3428,6 +3537,47 @@ class CopilotSdkRequestContinuityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CopilotSdkModelCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_account_limits_override_sdk_catalog(self):
+        model = SimpleNamespace(id="gpt-6.1-sol", capabilities=SimpleNamespace(limits=SimpleNamespace(
+            max_prompt_tokens=922_000, max_context_window_tokens=1_050_000, max_output_tokens=128_000,
+        )))
+        client = SimpleNamespace(list_models=AsyncMock(return_value=[model]))
+        limits = {"context_window": 272_000, "max_context_window": 400_000, "max_output_tokens": 128_000}
+        with patch.object(sdk, "_get_client", AsyncMock(return_value=client)), \
+             patch.object(sdk, "refresh_fusion_model_capabilities", AsyncMock(return_value={})):
+            response = await sdk.models_response(model_capabilities={model.id: limits})
+        entry = json.loads(response.body)["data"][0]
+        for key, value in limits.items():
+            self.assertEqual(entry[key], value)
+
+    async def test_flat_context_limits_use_upstream_input_budget(self):
+        from copilot.client import ModelLimits
+
+        cases = [
+            (272_000, 400_000, 128_000, 272_000),
+            (None, 400_000, None, 400_000),
+            (0, 400_000, 0, 400_000),
+            (-1, None, -1, None),
+            (True, False, True, None),
+            (None, None, None, None),
+        ]
+        for prompt, context, output, expected in cases:
+            with self.subTest(prompt=prompt, context=context, output=output):
+                model = SimpleNamespace(id="gpt-6.1-sol", capabilities=SimpleNamespace(
+                    limits=ModelLimits(max_prompt_tokens=prompt, max_context_window_tokens=context,
+                                       max_output_tokens=output),
+                ))
+                client = SimpleNamespace(list_models=AsyncMock(return_value=[model]))
+                with patch.object(sdk, "_get_client", AsyncMock(return_value=client)), \
+                     patch.object(sdk, "refresh_fusion_model_capabilities", AsyncMock(return_value={})):
+                    response = await sdk.models_response()
+                entry = json.loads(response.body)["data"][0]
+                self.assertEqual(entry.get("context_window"), expected)
+                self.assertEqual(entry.get("max_context_window"),
+                                 context if type(context) is int and context > 0 else None)
+                self.assertEqual(entry.get("max_output_tokens"),
+                                 output if type(output) is int and output > 0 else None)
+
     def setUp(self):
         # Discovery is mocked; do not load real or expired test CA bundles.
         tls_patcher = patch.object(sdk, "_runtime_ssl_context", return_value=True)

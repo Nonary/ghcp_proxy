@@ -55,6 +55,19 @@ The proxy still treats client tools as declarations: it converts the Excel
 model's `run_officejs` transport call into a Codex client-tool call, but it does
 not execute the client tool or modify the workbook.
 
+## Edited conversation context
+
+The Excel upstream keeps task state keyed by the proxy-generated `metadata.task_id`.
+FreeHand sends its full transcript with the same `prompt_cache_key` on every call, so
+editing or compacting that transcript must not keep reusing the prior Excel task.
+For stable thread/session keys, the proxy fingerprints normalized input items and
+saves only those hashes and task-generation metadata, not transcript text. Appended
+turns and tool results keep
+the existing task; a changed, removed, or reordered earlier item rotates to a new
+task ID. The watermark is stored under the proxy state directory so an edit remains
+effective after a proxy restart. The caller's turn ID and prompt-cache key remain
+unchanged, preserving cache routing while isolating the new task state.
+
 ## Context compaction
 
 The Codex model catalog and the default Basispoints `context_management`

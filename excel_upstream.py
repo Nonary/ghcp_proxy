@@ -1198,10 +1198,41 @@ def _tool_schema_disclosure_call(native: dict, source: dict, names: object) -> d
     }
 
 
+def _single_function_relay_spec(source: dict) -> dict | None:
+    """Small clients need neither the catalog notation legend nor multi-tool guidance."""
+    if not LEAN_EXTERNAL_PROFILE:
+        return None
+    specs = _client_tool_specs(source)
+    if len(specs) != 1:
+        return None
+    info = next(iter(specs.values()))
+    return info if info["type"] == "function" else None
+
+
 def _client_tool_protocol_instructions(source: dict) -> str:
     allowed_tools = client_tool_types(source)
     if not allowed_tools:
         return EXTERNAL_CLIENT_INSTRUCTIONS
+
+    single = _single_function_relay_spec(source)
+    if single:
+        tool = single["spec"]
+        parameters = tool.get("parameters") or tool.get("inputSchema") or tool.get("input_schema")
+        parameters = _client_tool_prompt_parameters(single["namespace"], single["name"], parameters)
+        definition = {"name": single["key"], "description": tool.get("description", ""),
+                      "parameters": parameters if isinstance(parameters, dict) else {}}
+        return (
+            "External coding client, not live Excel. Only the client tool below is executable. "
+            "Do not use server-injected Office, workbook, web, or connector actions, including run_officejs. "
+            "The supplied list_connectors result is a proxy-local relay catalog, not a remote lookup; do not repeat it. "
+            "To execute the client tool, call native run_connector_action with "
+            f"action_ref={LEAN_CLIENT_ACTION_REF!r} and params containing name and arguments: "
+            "one object, not JSON text or nested transport calls. The proxy relays it to the client; "
+            "it does not execute a connector or Office script. Honor the tool's policies and JSON Schema. "
+            "Use it for requested actions rather than claiming access is unavailable. "
+            "Do not repeat actions whose results are already present. Tool definition (JSON):\n"
+            + json.dumps(definition, separators=(",", ":"), ensure_ascii=False)
+        )
 
     specs = _client_tool_specs(source)
     deferred = _deferred_tool_specs(source, specs)
@@ -1303,6 +1334,8 @@ def _client_tool_protocol_reminder(source: dict) -> str:
     """
     allowed_tools = client_tool_types(source)
     if not allowed_tools:
+        return ""
+    if _single_function_relay_spec(source):
         return ""
     if LEAN_EXTERNAL_PROFILE:
         return (
@@ -2041,6 +2074,139 @@ def translate_input_items(
     return result
 
 
+_EXCEL_TASK_CONTEXT_STATE = "excel-task-contexts.json"
+_EXCEL_TASK_CONTEXT_LOCK = threading.Lock()
+_EXCEL_TASK_CONTEXT_CACHE: dict[tuple[str, str], dict] = {}
+_EXCEL_TASK_CONTEXT_LIMIT = 256
+
+
+def _excel_input_fingerprints(input_items: list) -> list[str]:
+    return [
+        hashlib.sha256(json.dumps(
+            item, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        for item in input_items
+    ]
+
+
+def _read_excel_task_contexts(path: str) -> dict[str, dict]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    raw = payload.get("conversations") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    contexts = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        generation = entry.get("generation")
+        task_id = entry.get("task_id")
+        fingerprints = entry.get("input_fingerprints")
+        updated_at = entry.get("updated_at")
+        if (
+            type(generation) is int and generation >= 0
+            and isinstance(task_id, str) and task_id
+            and isinstance(fingerprints, list)
+            and all(isinstance(value, str) and len(value) == 64 for value in fingerprints)
+        ):
+            contexts[key] = {
+                "generation": generation,
+                "task_id": task_id,
+                "input_fingerprints": fingerprints,
+                "updated_at": float(updated_at) if isinstance(updated_at, (int, float)) else 0.0,
+            }
+    return contexts
+
+
+def _write_excel_task_contexts(path: str, contexts: dict[str, dict]) -> None:
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    if len(contexts) > _EXCEL_TASK_CONTEXT_LIMIT:
+        oldest = sorted(
+            contexts,
+            key=lambda key: float(contexts[key].get("updated_at", 0.0)),
+        )[:len(contexts) - _EXCEL_TASK_CONTEXT_LIMIT]
+        for key in oldest:
+            contexts.pop(key, None)
+    descriptor, temporary_path = tempfile.mkstemp(
+        prefix="excel-task-contexts-", suffix=".tmp", dir=directory,
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "conversations": contexts}, handle,
+                      separators=(",", ":"), sort_keys=True)
+        os.replace(temporary_path, path)
+    except Exception:
+        try:
+            os.unlink(temporary_path)
+        except OSError:
+            pass
+        raise
+
+
+def _task_id_for_context(conversation: str, input_items: list) -> tuple[str, bool]:
+    """Keep a task for transcript appends; rotate it when prior context is edited."""
+    base_task_id = str(uuid5(NAMESPACE_URL, f"ghcp-proxy/gpt-excel/{conversation}"))
+    fingerprints = _excel_input_fingerprints(input_items)
+    if not fingerprints:
+        return base_task_id, False
+
+    state_path = os.path.join(user_state_dir(), _EXCEL_TASK_CONTEXT_STATE)
+    conversation_key = hashlib.sha256(conversation.encode("utf-8")).hexdigest()
+    cache_key = (state_path, conversation_key)
+    with _EXCEL_TASK_CONTEXT_LOCK:
+        entry = _EXCEL_TASK_CONTEXT_CACHE.get(cache_key)
+        contexts = None
+        if entry is None:
+            contexts = _read_excel_task_contexts(state_path)
+            entry = contexts.get(conversation_key)
+        elif fingerprints == entry["input_fingerprints"]:
+            return entry["task_id"], False
+
+        edited = False
+        if entry is None:
+            generation = 0
+            task_id = base_task_id
+        else:
+            previous = entry["input_fingerprints"]
+            generation = entry["generation"]
+            task_id = entry["task_id"]
+            if fingerprints[:len(previous)] != previous:
+                generation += 1
+                task_id = str(uuid5(
+                    NAMESPACE_URL,
+                    f"ghcp-proxy/gpt-excel/{conversation}/context/{generation}",
+                ))
+                edited = True
+
+        new_entry = {
+            "generation": generation,
+            "task_id": task_id,
+            "input_fingerprints": fingerprints,
+            "updated_at": time.time(),
+        }
+        _EXCEL_TASK_CONTEXT_CACHE[cache_key] = new_entry
+        if len(_EXCEL_TASK_CONTEXT_CACHE) > _EXCEL_TASK_CONTEXT_LIMIT:
+            stale = sorted(
+                _EXCEL_TASK_CONTEXT_CACHE,
+                key=lambda key: float(_EXCEL_TASK_CONTEXT_CACHE[key].get("updated_at", 0.0)),
+            )[:len(_EXCEL_TASK_CONTEXT_CACHE) - _EXCEL_TASK_CONTEXT_LIMIT]
+            for key in stale:
+                _EXCEL_TASK_CONTEXT_CACHE.pop(key, None)
+        if contexts is None:
+            contexts = _read_excel_task_contexts(state_path)
+        contexts[conversation_key] = new_entry
+        try:
+            _write_excel_task_contexts(state_path, contexts)
+        except OSError:
+            # Keep continuity for this process when the state directory is read-only.
+            pass
+        return task_id, edited
+
+
 def _conversation_fingerprint(input_items: list) -> str:
     """Stable conversation identity for clients that send no cache key.
 
@@ -2260,11 +2426,21 @@ def prepare_responses_body(
     # identity across turns, and a retried turn keeps its turn identity, so a
     # retry is recognisable as the same turn rather than as new work.
     # Forks share the root prompt-cache key, but not Basispoints task state.
-    conversation = codex_agent_compat.codex_thread_id(source) or cache_key or history_root
-    metadata.setdefault(
-        "task_id",
-        str(uuid5(NAMESPACE_URL, f"ghcp-proxy/gpt-excel/{conversation}")),
-    )
+    thread_id = codex_agent_compat.codex_thread_id(source)
+    conversation = thread_id or cache_key or history_root
+    if thread_id or cache_key:
+        task_id, context_edited = _task_id_for_context(conversation, input_items)
+    else:
+        # The history root is a deterministic fallback, not a unique session
+        # key. Do not persist watermarks that could join unrelated clients.
+        task_id = str(uuid5(NAMESPACE_URL, f"ghcp-proxy/gpt-excel/{conversation}"))
+        context_edited = False
+    if context_edited:
+        # A stable FreeHand session key must not keep routing an edited transcript
+        # into the Basispoints task that already consumed its obsolete history.
+        metadata["task_id"] = task_id
+    else:
+        metadata.setdefault("task_id", task_id)
     metadata.setdefault(
         "turn_id",
         str(

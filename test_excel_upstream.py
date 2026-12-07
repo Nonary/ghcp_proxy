@@ -50,6 +50,11 @@ class ExcelUpstreamTests(unittest.TestCase):
         legacy = patch.object(excel_upstream, "LEAN_EXTERNAL_PROFILE", False)
         legacy.start()
         self.addCleanup(legacy.stop)
+        state_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(state_dir.cleanup)
+        state_dir_patch = patch.object(excel_upstream, "user_state_dir", return_value=state_dir.name)
+        state_dir_patch.start()
+        self.addCleanup(state_dir_patch.stop)
 
     def _merge_models(self, payload):
         data = payload.get("data") if isinstance(payload, dict) else None
@@ -292,6 +297,64 @@ class ExcelUpstreamTests(unittest.TestCase):
             first["metadata"]["task_id"], other["metadata"]["task_id"]
         )
 
+    def test_context_edit_rotates_task_but_appended_turns_keep_it(self):
+        source = {
+            "model": "gpt-5.6-sol-excel",
+            "prompt_cache_key": "freehand-session",
+            "client_metadata": {"turn_id": "active-turn"},
+            "input": [
+                {"role": "user", "content": "Original task."},
+                {"role": "assistant", "content": "Outdated investigation."},
+                {"role": "user", "content": "Continue with the fix."},
+            ],
+        }
+        original = excel_upstream.prepare_responses_body(source)
+        edited = excel_upstream.prepare_responses_body({
+            **source,
+            "input": [
+                source["input"][0],
+                {"role": "assistant", "content": "Summary: the issue is in the relay."},
+                source["input"][2],
+            ],
+        })
+        self.assertNotEqual(original["metadata"]["task_id"], edited["metadata"]["task_id"])
+        self.assertEqual(original["metadata"]["turn_id"], edited["metadata"]["turn_id"])
+
+        edited_input = [
+            source["input"][0],
+            {"role": "assistant", "content": "Summary: the issue is in the relay."},
+            source["input"][2],
+        ]
+        continuation = excel_upstream.prepare_responses_body({
+            **source,
+            "input": edited_input + [
+                {"type": "function_call_output", "call_id": "call-1", "output": "Done."},
+            ],
+        })
+        self.assertEqual(edited["metadata"]["task_id"], continuation["metadata"]["task_id"])
+
+    def test_context_edit_watermark_survives_proxy_restart(self):
+        source = {
+            "model": "gpt-5.6-sol-excel",
+            "prompt_cache_key": "freehand-restart-session",
+            "input": [
+                {"role": "user", "content": "Original task."},
+                {"role": "assistant", "content": "Old details."},
+            ],
+        }
+        original = excel_upstream.prepare_responses_body(source)
+        edited_source = {
+            **source,
+            "input": [source["input"][0], {"role": "assistant", "content": "Compact summary."}],
+        }
+        edited = excel_upstream.prepare_responses_body(edited_source)
+        self.assertNotEqual(original["metadata"]["task_id"], edited["metadata"]["task_id"])
+
+        # A fresh process has no in-memory state, so this must come from disk.
+        with patch.object(excel_upstream, "_EXCEL_TASK_CONTEXT_CACHE", {}):
+            resumed = excel_upstream.prepare_responses_body(edited_source)
+        self.assertEqual(edited["metadata"]["task_id"], resumed["metadata"]["task_id"])
+
     def test_excel_upstream_path_counts_as_a_responses_api_path(self):
         import usage_tracking
 
@@ -474,7 +537,9 @@ class ExcelUpstreamTests(unittest.TestCase):
                 *continuation["input"][2:],
             ],
         })
-        self.assertEqual(later["metadata"], compacted["metadata"])
+        self.assertNotEqual(later["metadata"]["task_id"], compacted["metadata"]["task_id"])
+        self.assertEqual(later["metadata"]["turn_id"], compacted["metadata"]["turn_id"])
+        self.assertEqual(later["metadata"]["agent_iteration"], compacted["metadata"]["agent_iteration"])
 
     def test_v2_followup_only_turn_resets_iteration_without_changing_task(self):
         source = {
@@ -516,13 +581,17 @@ class ExcelUpstreamTests(unittest.TestCase):
                 {"type": "function_call_output", "call_id": "current", "output": "done"},
             ],
         }
-        first = excel_upstream.prepare_responses_body(source)
-        self.assertEqual(first["metadata"]["agent_iteration"], "2")
-        for author, recipient in (("/root/child", "/root"), ("/root", "/root/child")):
+        self.assertEqual(excel_upstream.prepare_responses_body(source)["metadata"]["agent_iteration"], "2")
+        for index, (author, recipient) in enumerate((("/root/child", "/root"), ("/root", "/root/child"))):
             with self.subTest(author=author):
-                continuation = {
+                source_for_author = {
                     **source,
-                    "input": source["input"] + [{
+                    "client_metadata": {**source["client_metadata"], "thread_id": f"current-thread-{index}"},
+                }
+                first = excel_upstream.prepare_responses_body(source_for_author)
+                continuation = {
+                    **source_for_author,
+                    "input": source_for_author["input"] + [{
                         "type": "agent_message", "author": author, "recipient": recipient,
                         "id": "amsg_01a1acc1-fadf-7d81-b882-5646a727f483",
                         "content": "Queued message during the same lifecycle turn.",
@@ -534,7 +603,7 @@ class ExcelUpstreamTests(unittest.TestCase):
                 followup = {
                     **continuation,
                     "client_metadata": {
-                        "thread_id": "current-thread", "turn_id": "next-turn",
+                        "thread_id": f"current-thread-{index}", "turn_id": "next-turn",
                         "turn_started_at_unix_ms": 1793899763006,
                     },
                     "input": continuation["input"] + [{
@@ -573,16 +642,17 @@ class ExcelUpstreamTests(unittest.TestCase):
             "input": [{"type": "agent_message", "content": "Original assignment."}],
         }
         first = excel_upstream.prepare_responses_body(source)
-        rewritten = excel_upstream.prepare_responses_body({
-            **source, "input": [{"type": "agent_message", "content": "Compacted assignment."}],
-        })
-        self.assertEqual(first["metadata"], rewritten["metadata"])
+        rewritten_input = [{"type": "agent_message", "content": "Compacted assignment."}]
+        rewritten = excel_upstream.prepare_responses_body({**source, "input": rewritten_input})
+        self.assertNotEqual(first["metadata"]["task_id"], rewritten["metadata"]["task_id"])
+        self.assertEqual(first["metadata"]["turn_id"], rewritten["metadata"]["turn_id"])
         next_turn = excel_upstream.prepare_responses_body({
             **source,
             "client_metadata": {"thread_id": "child-thread", "turn_id": "next-turn"},
+            "input": rewritten_input + [{"type": "agent_message", "content": "Next assignment."}],
         })
-        self.assertEqual(first["metadata"]["task_id"], next_turn["metadata"]["task_id"])
-        self.assertNotEqual(first["metadata"]["turn_id"], next_turn["metadata"]["turn_id"])
+        self.assertEqual(rewritten["metadata"]["task_id"], next_turn["metadata"]["task_id"])
+        self.assertNotEqual(rewritten["metadata"]["turn_id"], next_turn["metadata"]["turn_id"])
 
     def test_plaintext_agent_assignments_define_turns_without_lifecycle_metadata(self):
         source = {

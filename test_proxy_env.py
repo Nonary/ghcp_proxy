@@ -9,6 +9,17 @@ import proxy
 
 
 class ProxyModelCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sdk_catalog_receives_authoritative_account_limits(self):
+        limits = {"gpt-6.1-sol": {"context_window": 272_000, "max_context_window": 400_000}}
+        expected = object()
+        with mock.patch.object(proxy.copilot_sdk_upstream, "enabled", return_value=True), \
+             mock.patch.object(proxy, "fetch_copilot_model_capabilities", return_value=limits), \
+             mock.patch.object(proxy.copilot_sdk_upstream, "models_response",
+                               mock.AsyncMock(return_value=expected)) as catalog:
+            response = await proxy.models()
+        self.assertIs(response, expected)
+        catalog.assert_awaited_once_with(model_capabilities=limits)
+
     def setUp(self):
         patcher = mock.patch.object(proxy, "fetch_excel_model_capabilities", return_value={})
         self.excel_catalog = patcher.start()

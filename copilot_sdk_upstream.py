@@ -123,6 +123,7 @@ _RUNTIME_CA_ENV_VARS = ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"
 _SESSION_LEDGER_NAME = "proxy-sessions.json"
 _SESSION_ALIASES_NAME = "proxy-session-aliases.json"
 _SESSION_USAGE_NAME = "proxy-session-usage.json"
+_SESSION_INPUTS_NAME = "proxy-session-inputs.json"
 _retired_session_ids: set[str] = set()
 _SESSION_LEDGER_LOCK = threading.Lock()
 _ABANDONED_SESSION_SECONDS = 24 * 60 * 60
@@ -166,6 +167,9 @@ def _forget_session(session_id: str) -> None:
         ledger = _read_session_ledger_unlocked()
         if ledger.pop(session_id, None) is not None:
             _write_session_ledger_unlocked(ledger)
+        inputs = _read_json_state(_state_path(_SESSION_INPUTS_NAME))
+        if isinstance(inputs, dict) and inputs.pop(session_id, None) is not None:
+            _write_json_state(_state_path(_SESSION_INPUTS_NAME), inputs, "proxy-session-inputs-")
 
 
 def _owns_session(session_id: str) -> bool:
@@ -298,9 +302,9 @@ def _forget_session_aliases(session_ids: set[str]) -> None:
             _write_session_aliases_unlocked(remaining)
 
 
-# Alias watermarks become durable once their input is settled by a successful
+# Caller watermarks become durable once their input is settled by a successful
 # turn or a confirmed abort; until then they sit here keyed by SDK session id.
-_pending_alias_watermark: dict[str, tuple[str, list[str]]] = {}
+_pending_alias_watermark: dict[str, tuple[str | None, list[str]]] = {}
 
 
 def _commit_alias_watermark(session_id: str, *, success: bool) -> None:
@@ -309,7 +313,16 @@ def _commit_alias_watermark(session_id: str, *, success: bool) -> None:
         return
     alias, fingerprints = pending
     try:
-        _remember_session_alias(alias, session_id, fingerprints)
+        # Freehand supplies tool IDs even without a caller session alias. Keep
+        # its watermark too, so disk resume cannot silently undo context edits.
+        with _SESSION_LEDGER_LOCK:
+            inputs = _read_json_state(_state_path(_SESSION_INPUTS_NAME))
+            if not isinstance(inputs, dict):
+                inputs = {}
+            inputs[session_id] = fingerprints
+            _write_json_state(_state_path(_SESSION_INPUTS_NAME), inputs, "proxy-session-inputs-")
+        if alias:
+            _remember_session_alias(alias, session_id, fingerprints)
     except OSError:
         pass
 
@@ -1407,13 +1420,8 @@ async def _reuse_live_session(
     return entry.session
 
 
-def _continuation_prompt(
-    body: dict,
-    session_id: str,
-    segments: list[tuple[str, str]],
-    fingerprints: list[str],
-) -> str:
-    """Find new caller instructions without replaying the session's history."""
+def _session_input_fingerprints(body: dict, session_id: str) -> list[str]:
+    """Find the caller history already consumed by a live or persisted session."""
     entry = _live_sessions.get(session_id)
     seen = entry.input_fingerprints if entry is not None else []
     if not seen:
@@ -1421,6 +1429,23 @@ def _continuation_prompt(
         known = _session_for_alias(alias) if alias else None
         if known is not None and known[0] == session_id:
             seen = known[1]
+    if not seen and _owns_session(session_id):
+        with _SESSION_LEDGER_LOCK:
+            inputs = _read_json_state(_state_path(_SESSION_INPUTS_NAME))
+        saved = inputs.get(session_id) if isinstance(inputs, dict) else None
+        if isinstance(saved, list) and all(isinstance(value, str) for value in saved):
+            seen = saved
+    return seen
+
+
+def _continuation_prompt(
+    body: dict,
+    session_id: str,
+    segments: list[tuple[str, str]],
+    fingerprints: list[str],
+) -> str:
+    """Find new caller instructions without replaying the session's history."""
+    seen = _session_input_fingerprints(body, session_id)
     if seen and fingerprints[:len(seen)] == seen:
         return "\n\n".join(
             text for kind, text in _durable_segments(segments)[len(seen):]
@@ -1654,11 +1679,14 @@ async def _observe_http_response(
     """Trace an HTTP model call's status, error body or usage."""
     _note_copilot_ids(record, response.headers)
     if response.status_code != 200:
+        if session_id:
+            _invalidate_fusion_routes(session_id)
         record["status"] = response.status_code
         try:
-            # Buffered bodies are forwarded as they are (see the SDK's
-            # _stream_response_to_exchange), so the runtime still gets it.
-            record["error"] = (await response.aread())[:300].decode("utf-8", "replace")
+            content = await response.aread()
+            for header in ("content-encoding", "content-length", "transfer-encoding"):
+                response.headers.pop(header, None)
+            record["error"] = content[:300].decode("utf-8", "replace")
         except Exception:
             pass
         return response
@@ -2221,6 +2249,25 @@ async def _open_session(body: dict, registration: ToolRegistration, *, diagnosti
     options = _session_options(body, registration, reasoning_effort=reasoning_effort)
     segments = _render_input_segments(body.get("input"))
     fingerprints = _segment_fingerprints(segments)
+    context_edited = False
+    edited_results: list[PendingToolResult] = []
+    input_items = body.get("input")
+    # Results-only deltas do not claim to replace history. Full transcripts
+    # (including Freehand's mid-turn edits) also carry the assistant tool call.
+    result_delta = (isinstance(input_items, list) and bool(input_items)
+                    and isinstance(input_items[0], dict)
+                    and input_items[0].get("type") in {"function_call_output", "custom_tool_call_output"})
+    if continuation is not None and not result_delta and not body.get("previous_response_id"):
+        session_id, _ = continuation
+        seen = _session_input_fingerprints(body, session_id)
+        if seen and fingerprints[:len(seen)] != seen:
+            # Tool IDs identify pending work, not permission to ignore transcript edits.
+            # The SDK cannot replace its history while delivering a pending result;
+            # seed a new session from the edited transcript (including that result).
+            context_edited = True
+            edited_results = continuation[1]
+            continuation = None
+            await _evict_live_session(session_id)
     if diagnostics is not None:
         diagnostics.update({
             "operation": "create",
@@ -2237,7 +2284,7 @@ async def _open_session(body: dict, registration: ToolRegistration, *, diagnosti
         session = None
         prompt = None
         prompt_attachments: list[dict] = []
-        if alias:
+        if alias and not context_edited:
             known = _session_for_alias(alias)
             if known is not None:
                 known_session_id, seen = known
@@ -2291,13 +2338,15 @@ async def _open_session(body: dict, registration: ToolRegistration, *, diagnosti
             prompt_attachments = _attachments_for_prompt(
                 body.get("input"), [text for _, text in segments]
             )
+            prompt_attachments.extend(
+                attachment for result in edited_results for attachment in result.image_attachments()
+            )
             if diagnostics is not None:
-                diagnostics["operation"] = "create"
+                diagnostics["operation"] = "create_after_context_edit" if context_edited else "create"
 
         await _track_live_session(session, options=options, fingerprints=fingerprints)
         _remember_session(session.session_id)
-        if alias:
-            _pending_alias_watermark[session.session_id] = (alias, fingerprints)
+        _pending_alias_watermark[session.session_id] = (alias, fingerprints)
 
         async def dispatch() -> None:
             if not prompt:
@@ -2353,11 +2402,7 @@ async def _open_session(body: dict, registration: ToolRegistration, *, diagnosti
         await _track_live_session(session, options=options, fingerprints=fingerprints)
         _remember_session(session.session_id)
         alias = _session_alias(body)
-        if alias:
-            _pending_alias_watermark[session.session_id] = (
-                alias,
-                fingerprints,
-            )
+        _pending_alias_watermark[session.session_id] = (alias, fingerprints)
 
         async def dispatch_fresh() -> None:
             if not prompt:
@@ -2369,14 +2414,13 @@ async def _open_session(body: dict, registration: ToolRegistration, *, diagnosti
 
         return session, dispatch_fresh
 
-    await _track_live_session(session, options=options, fingerprints=fingerprints)
+    watermark = fingerprints
+    if result_delta or body.get("previous_response_id"):
+        watermark = _session_input_fingerprints(body, session_id) or fingerprints
+    await _track_live_session(session, options=options, fingerprints=watermark)
     _remember_session(session.session_id)
     alias = _session_alias(body)
-    if alias:
-        _pending_alias_watermark[session.session_id] = (
-            alias,
-            fingerprints,
-        )
+    _pending_alias_watermark[session.session_id] = (alias, watermark)
 
     async def dispatch() -> None:
         if steering_prompt and pending_work:
@@ -4097,7 +4141,7 @@ async def handle_responses(
         _commit_alias_watermark(session.session_id, success=succeeded)
 
 
-async def models_response() -> Response:
+async def models_response(*, model_capabilities: dict[str, dict] | None = None) -> Response:
     excel_models = await asyncio.to_thread(
         excel_model_catalog.fetch_model_capabilities, verify=_runtime_ssl_context(),
     )
@@ -4118,6 +4162,29 @@ async def models_response() -> Response:
             "owned_by": "github-copilot",
         }
         picker_enabled = getattr(model, "model_picker_enabled", None)
+        capabilities = getattr(model, "capabilities", None)
+        limits = getattr(capabilities, "limits", None)
+        # Clients such as FreeHand read flat limits, not SDK capability objects.
+        # Prefer the input budget so they do not fill the output reservation.
+        prompt_limit = getattr(limits, "max_prompt_tokens", None)
+        context_limit = getattr(limits, "max_context_window_tokens", None)
+        output_limit = getattr(limits, "max_output_tokens", None)
+        valid_prompt = type(prompt_limit) is int and prompt_limit > 0
+        valid_context = type(context_limit) is int and context_limit > 0
+        if valid_prompt:
+            entry["context_window"] = prompt_limit
+        elif valid_context:
+            entry["context_window"] = context_limit
+        if valid_context:
+            entry["max_context_window"] = context_limit
+        if type(output_limit) is int and output_limit > 0:
+            entry["max_output_tokens"] = output_limit
+        # The SDK's built-in catalog can exceed the account's actual limits.
+        authoritative = (model_capabilities or {}).get(model.id, {})
+        for field in ("context_window", "max_context_window", "max_output_tokens"):
+            value = authoritative.get(field)
+            if type(value) is int and value > 0:
+                entry[field] = value
         if isinstance(picker_enabled, bool):
             entry["model_picker_enabled"] = picker_enabled
         policy = getattr(model, "policy", None)

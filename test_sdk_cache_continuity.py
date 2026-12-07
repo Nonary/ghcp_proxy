@@ -7,10 +7,12 @@ without any reasoning items.
 """
 
 import asyncio
+import gzip
 import json
 import os
 import tempfile
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -501,6 +503,42 @@ class CopilotSdkHttpCallTraceTests(unittest.IsolatedAsyncioTestCase):
         record = self.entry.diagnostics["model_calls"][0]
         self.assertEqual(record["status"], 503)
         self.assertIn("overloaded", record["error"])
+
+    async def test_compressed_errors_are_not_decoded_twice_by_the_runtime(self):
+        body = b'{"error":{"message":"upstream unavailable"}}'
+        for encoding, compress in (("gzip", gzip.compress), ("deflate", zlib.compress)):
+            for status in (303, 503):
+                with self.subTest(encoding=encoding, status=status):
+                    compressed = compress(body)
+                    response, forwarded = await self.send(httpx.Response(
+                        status,
+                        headers={
+                            "content-type": "application/json",
+                            "content-encoding": encoding,
+                            "content-length": str(len(compressed)),
+                            "retry-after": "5",
+                        },
+                        stream=_ChunkedStream([compressed]),
+                    ))
+                    downstream = httpx.Response(status, headers=response.headers, content=forwarded)
+                    self.assertEqual(downstream.content, body)
+                    self.assertNotIn("content-encoding", response.headers)
+                    self.assertNotIn("content-length", response.headers)
+                    self.assertEqual(response.headers["retry-after"], "5")
+
+    async def test_compressed_success_is_forwarded_as_raw_bytes(self):
+        body = b'event: response.completed\ndata: {"type":"response.completed"}\n\n'
+        compressed = gzip.compress(body)
+        response = httpx.Response(
+            200,
+            headers={"content-encoding": "gzip", "content-length": str(len(compressed))},
+            stream=_ChunkedStream([compressed]),
+        )
+        observed = await sdk._observe_http_response(response, {})
+        self.assertIs(observed, response)
+        self.assertFalse(observed.is_stream_consumed)
+        self.assertEqual(observed.headers["content-encoding"], "gzip")
+        self.assertEqual(b"".join([chunk async for chunk in observed.aiter_raw()]), compressed)
 
 
 class ProxyCompactionRoutingTests(unittest.IsolatedAsyncioTestCase):

@@ -61,6 +61,16 @@ The live-session path sends structured results through
 lost, the existing transcript/prompt fallback preserves qualified tool names and
 supplies inline result images as native SDK blob attachments.
 
+A full caller transcript that changes or removes previously consumed context
+starts a fresh SDK session, even if its trailing tool results still name the old
+session. This makes Freehand transcript edits and compaction replace the model's
+actual context instead of only shortening the client-side file. The fresh prompt
+includes the edited history, pending results, new instructions, and result-image
+attachments; unchanged histories still use native pending-tool delivery.
+Consumed-history fingerprints persist for callers without a session alias too,
+so restarting the proxy does not silently undo an edit. Results-only deltas do
+not replace the stored full-history watermark.
+
 The SDK route explicitly preserves tool-output images during input sanitization.
 Other routes retain their existing image-sanitization behavior.
 
