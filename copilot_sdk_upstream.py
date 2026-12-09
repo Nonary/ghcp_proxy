@@ -2536,6 +2536,13 @@ def _assistant_message_reasoning_text(data: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _reasoning_snapshot_tail(snapshot: str, streamed: str) -> str:
+    """Return the part of a complete SDK snapshot not already streamed."""
+    if isinstance(snapshot, str) and snapshot.startswith(streamed):
+        return snapshot[len(streamed):]
+    return ""
+
+
 def _usage_from_event(data: Any) -> dict[str, int]:
     # ``input_tokens`` from AssistantUsageData is the *total* input (fresh +
     # cached).  Keep that raw figure for the Responses API breakdown, but use
@@ -3065,8 +3072,9 @@ async def _wait_for_outcome(
                 outcome.reasoning += data.delta_content
                 saw_reasoning_delta = True
             elif isinstance(data, AssistantReasoningData):
-                if not saw_reasoning_delta and data.content:
-                    outcome.reasoning = data.content
+                tail = _reasoning_snapshot_tail(data.content, outcome.reasoning)
+                if tail:
+                    outcome.reasoning += tail
             elif isinstance(data, AssistantIntentData):
                 if data.intent:
                     intent = data.intent.strip()
@@ -3082,8 +3090,9 @@ async def _wait_for_outcome(
                     if not saw_reasoning_delta and (message_reasoning or data.content):
                         outcome.reasoning = message_reasoning or data.content
                 else:
-                    if not saw_reasoning_delta and message_reasoning:
-                        outcome.reasoning = message_reasoning
+                    tail = _reasoning_snapshot_tail(message_reasoning, outcome.reasoning)
+                    if tail:
+                        outcome.reasoning += tail
                     if not saw_delta:
                         outcome.text = data.content or outcome.text
             elif (
@@ -3816,10 +3825,11 @@ async def _stream_turn(
                 for chunk in emit_live_reasoning_delta(data.delta_content):
                     yield chunk
             elif isinstance(data, AssistantReasoningData):
-                if not saw_reasoning_delta and data.content:
+                tail = _reasoning_snapshot_tail(data.content, outcome.reasoning)
+                if tail:
                     for chunk in emit_reasoning_start():
                         yield chunk
-                    for chunk in emit_live_reasoning_delta(data.content):
+                    for chunk in emit_live_reasoning_delta(tail):
                         yield chunk
             elif isinstance(data, AssistantIntentData):
                 for chunk in emit_intent(data.intent):
@@ -3886,10 +3896,11 @@ async def _stream_turn(
                         for chunk in emit_live_reasoning_delta(reasoning_text):
                             yield chunk
                 else:
-                    if not saw_reasoning_delta and message_reasoning:
+                    tail = _reasoning_snapshot_tail(message_reasoning, outcome.reasoning)
+                    if tail:
                         for chunk in emit_reasoning_start():
                             yield chunk
-                        for chunk in emit_live_reasoning_delta(message_reasoning):
+                        for chunk in emit_live_reasoning_delta(tail):
                             yield chunk
                     if not saw_delta and data.content:
                         for chunk in emit_text_start():

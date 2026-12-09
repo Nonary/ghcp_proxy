@@ -2017,6 +2017,64 @@ class CopilotSdkEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.reasoning, "agent thought")
         self.assertEqual(outcome.text, "final answer")
 
+    async def test_complete_reasoning_snapshot_finishes_streamed_deltas(self):
+        expected = "Partial thought, completed."
+        for snapshot_event in ("assistant.reasoning", "assistant.message"):
+            with self.subTest(snapshot_event=snapshot_event):
+                session = _FakeSession()
+
+                async def dispatch():
+                    session.emit(
+                        "assistant.reasoning_delta",
+                        AssistantReasoningDeltaData(delta_content="Partial thought", reasoning_id="r-1"),
+                    )
+                    if snapshot_event == "assistant.reasoning":
+                        session.emit(
+                            snapshot_event,
+                            AssistantReasoningData(content=expected, reasoning_id="r-1"),
+                        )
+                        session.emit(
+                            "assistant.message_delta",
+                            AssistantMessageDeltaData(delta_content="answer", message_id="m-1"),
+                        )
+                    else:
+                        session.emit(
+                            snapshot_event,
+                            AssistantMessageData(
+                                content="answer", message_id="m-1", reasoning_text=expected,
+                            ),
+                        )
+                    session.emit("session.idle", SessionIdleData())
+
+                outcome = await sdk._wait_for_outcome(session, dispatch, sdk.ToolRegistration())
+                self.assertEqual(outcome.reasoning, expected)
+
+                events = []
+                async for chunk in sdk._stream_turn(
+                    _ConnectedRequest(), {"model": "gpt-test"}, session, dispatch, sdk.ToolRegistration(),
+                ):
+                    for block in chunk.decode().strip().split("\n\n"):
+                        if not block.strip():
+                            continue
+                        lines = block.splitlines()
+                        events.append((
+                            lines[0].removeprefix("event: "),
+                            json.loads(lines[1].removeprefix("data: ")),
+                        ))
+
+                summary_parts = {}
+                for name, data in events:
+                    if name == "response.reasoning_summary_text.delta":
+                        index = data["summary_index"]
+                        summary_parts[index] = summary_parts.get(index, "") + data["delta"]
+                summary = "\n\n".join(summary_parts[index] for index in sorted(summary_parts))
+                self.assertEqual(summary, "**Thinking**\n\n" + expected)
+                completed = next(
+                    data["item"] for name, data in events
+                    if name == "response.output_item.done" and data.get("item", {}).get("type") == "reasoning"
+                )
+                self.assertEqual(completed["summary"], [{"type": "summary_text", "text": summary}])
+
     async def test_terminal_message_reasoning_text_reaches_stream_and_payload(self):
         session = _FakeSession()
 
